@@ -1,5 +1,5 @@
 import { detectPatterns } from './detectors';
-import { applyRedactions, assertNoLeak, PlaceholderMap } from './placeholders';
+import { applyRedactions, assertNoLeak, PLACEHOLDER_RE, PlaceholderMap } from './placeholders';
 import type { Policy } from './policy';
 import type { Entity, EntityType, RedactionResult, RiskReport, StepLocation, TraceStep } from './types';
 
@@ -114,6 +114,21 @@ export function withoutPatternOverlap(semantic: Entity[], patterns: Entity[], te
   });
 }
 
+/**
+ * Text that was already redacted (pasted with "Insert redacted", then sent) contains
+ * placeholders such as [PHONE_1 · US/Canada number]. Nano may read words inside them
+ * as new details, so an entity is dropped when every place it occurs is inside a placeholder.
+ */
+export function outsidePlaceholders(entities: Entity[], text: string): Entity[] {
+  const ph = [...text.matchAll(PLACEHOLDER_RE)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  if (!ph.length) return entities;
+  const inside = ([s, e]: [number, number]) => ph.some(([a, b]) => s >= a && e <= b);
+  return entities.filter((x) => {
+    const r = ranges(text, x.text);
+    return !r.length || !r.every(inside);
+  });
+}
+
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /** Lower bar in strict mode, higher bar in lenient mode. */
@@ -127,7 +142,7 @@ export async function redact(text: string, policy: Policy, deps: PipelineDeps): 
   const trace: TraceStep[] = [];
 
   let t = now();
-  const patternEntities = detectPatterns(text, enabled);
+  const patternEntities = outsidePlaceholders(detectPatterns(text, enabled), text);
   trace.push({ step: 'Pattern detectors', location: 'local_code', ms: Math.round(now() - t), detail: `${patternEntities.length} found` });
   deps.onPatterns?.({ original: text, ...build(text, patternEntities, policy.keepMeaning), entities: patternEntities, trace: [...trace], reducedProtection: !deps.extractLocal });
 
@@ -143,7 +158,7 @@ export async function redact(text: string, policy: Policy, deps: PipelineDeps): 
         const r = await deps.extractLocal(text, enabled);
         const min = thresholdFor(policy);
         semantic = withoutPatternOverlap(
-          r.entities.filter(
+          outsidePlaceholders(r.entities, text).filter(
             (e) => e.confidence >= min && !isPlainDate(e.text) && plausibleLabel(e),
           ),
           patternEntities,

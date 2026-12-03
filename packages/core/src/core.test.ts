@@ -7,7 +7,7 @@ import { needsReview } from './quiet';
 import { attachPromptOptions, cleanSuggestions, runOnDevice, salvageEntityJson, type AbortablePromptOptions } from './ai';
 import type { GenerativeModel } from 'firebase/ai';
 import { DEFAULT_POLICY, policyFromValues } from './policy';
-import { isPlainDate, plausibleLabel, redact, reviewRisk, withoutPatternOverlap } from './pipeline';
+import { isPlainDate, outsidePlaceholders, plausibleLabel, redact, reviewRisk, withoutPatternOverlap } from './pipeline';
 import { ALL_ENTITY_TYPES, type Entity } from './types';
 
 const all = new Set(ALL_ENTITY_TYPES);
@@ -523,5 +523,24 @@ describe('everyday questions found live on Gemini', () => {
       const r = await redact(text, DEFAULT_POLICY, { extractLocal: async () => ({ location: 'on_device', entities: [...ents] }) });
       expect(needsReview(r), text).toBe(false);
     }
+  });
+});
+
+describe('already-redacted text', () => {
+  const text = 'Draft a reply to [PERSON_1] about case #[CLIENT_ID_1], call him on [PHONE_1 · US/Canada number].';
+  const e = (t: string) => ({ text: t, type: 'ADDRESS' as const, confidence: 0.9, source: 'on_device' as const });
+
+  it('ignores details found only inside placeholders', () => {
+    expect(outsidePlaceholders([e('US/Canada'), e('PERSON_1')], text)).toEqual([]);
+  });
+
+  it('keeps details that also appear outside placeholders', () => {
+    expect(outsidePlaceholders([e('Austin')], `${text} I live in Austin.`)).toHaveLength(1);
+  });
+
+  it('a pasted redacted message needs no second review', async () => {
+    const r = await redact(text, DEFAULT_POLICY, { extractLocal: async () => ({ entities: [e('US/Canada')], location: 'on_device' }) });
+    expect(r.entities).toEqual([]);
+    expect(r.redacted).toBe(text);
   });
 });
