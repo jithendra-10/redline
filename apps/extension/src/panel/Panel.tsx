@@ -12,6 +12,15 @@ const DEVICE_TEXT: Record<string, string> = {
   unsupported: 'No on-device model: patterns only',
 };
 
+// Chrome's built-in Prompt API (Gemini Nano). The model is shared by the whole browser.
+const NANO_LANGS = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
+interface NanoMonitor { addEventListener(t: 'downloadprogress', f: (e: { loaded: number }) => void): void }
+interface NanoApi {
+  availability(o: object): Promise<string>;
+  create(o: object & { monitor?: (m: NanoMonitor) => void }): Promise<{ destroy(): void }>;
+}
+const nano = () => (globalThis as { LanguageModel?: NanoApi }).LanguageModel;
+
 async function activeTabId(): Promise<number | undefined> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab?.id;
@@ -33,6 +42,9 @@ export function Panel() {
   const [tab, setTab] = useState<TabState | null>(null);
   const [paused, setPaused] = useState<string[]>([]);
   const [stats, setStats] = useState<LocalStats | null>(null);
+  const [liveDevice, setLiveDevice] = useState<string | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [dlError, setDlError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const v = await chrome.storage.local.get(['redlinePolicy', 'redlinePausedSites', 'redlineStats']);
@@ -40,7 +52,34 @@ export function Panel() {
     setPaused((v.redlinePausedSites as string[]) ?? []);
     setStats((v.redlineStats as LocalStats) ?? null);
     setTab(await askTab<TabState>({ type: 'tab-state' }));
+    // Ask Chrome directly too, so the status is current even before the worker re-checks.
+    try {
+      const lm = nano();
+      setLiveDevice(lm ? await lm.availability(NANO_LANGS) : null);
+    } catch {
+      setLiveDevice(null);
+    }
   }, []);
+
+  /** Downloading Nano needs a click (user activation), so it starts from this button. */
+  const downloadNano = async () => {
+    const lm = nano();
+    if (!lm) return;
+    setDlError(null);
+    setProgress(0);
+    try {
+      const session = await lm.create({
+        ...NANO_LANGS,
+        monitor: (m) => m.addEventListener('downloadprogress', (e) => setProgress(e.loaded)),
+      });
+      session.destroy();
+      setProgress(null);
+      refresh();
+    } catch (e) {
+      setProgress(null);
+      setDlError((e as Error).message);
+    }
+  };
 
   useEffect(() => {
     chrome.runtime.sendMessage({ type: 'ensure-worker' }).catch(() => {});
@@ -55,7 +94,7 @@ export function Panel() {
   }, [refresh]);
 
   const policy = { ...DEFAULT_POLICY, ...snap?.policy };
-  const device = snap?.device ?? 'unsupported';
+  const device = liveDevice ?? snap?.device ?? 'unsupported';
   const nanoOk = device === 'available';
   const isPaused = !!tab && paused.includes(tab.host);
   const entries = Object.entries(tab?.session ?? {});
@@ -96,6 +135,18 @@ export function Panel() {
         <div className="rl-status">
           <span className={`rl-dot ${nanoOk ? 'ok' : 'warn'}`} /> {DEVICE_TEXT[device] ?? device}
         </div>
+        {(device === 'downloadable' || device === 'downloading' || progress !== null) && (
+          <>
+            <button className="rl-btn" onClick={downloadNano} disabled={progress !== null}>
+              {progress !== null ? `Downloading Gemini Nano… ${Math.round(progress * 100)}%` : 'Download Gemini Nano'}
+            </button>
+            <p className="rl-muted">
+              One-time download from Google, handled by Chrome (a few GB, needs about 22 GB free disk space). After that,
+              Redline catches names and other details on this device. Until then it only catches emails, numbers and IDs.
+            </p>
+          </>
+        )}
+        {dlError && <p className="rl-muted">Download didn’t start: {dlError}. See chrome://on-device-internals.</p>}
         {tab?.protectedSite && (
           <button className="rl-btn rl-btn--ghost" onClick={togglePause}>
             {isPaused ? `Resume on ${tab.host}` : `Pause on ${tab.host}`}

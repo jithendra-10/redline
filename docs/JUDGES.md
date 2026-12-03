@@ -2,7 +2,7 @@
 
 ## Option A: the extension (the real product)
 
-**You need:** desktop Chrome 138 or newer. For on-device AI, check `chrome://on-device-internals` → **Use Cases** → `prompt_api` = **Available**. If it isn't, Redline still works, using pattern detection only, and says so.
+**You need:** desktop Chrome 138 or newer. For on-device AI, check `chrome://on-device-internals` → **Use Cases** → `prompt_api` = **Available**. If it says the model isn't downloaded, click **Download Gemini Nano** in Redline's side panel (one time, needs about 22 GB free disk space). Without Nano, Redline still works, using pattern detection only, and says so.
 
 1. Download **`redline-extension-1.0.0.zip`** from this repository's [Releases](https://github.com/jithendra-10/redline/releases) page and unzip it.
 2. Open `chrome://extensions` and switch on **Developer mode** (top right).
