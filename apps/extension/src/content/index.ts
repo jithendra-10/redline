@@ -68,14 +68,17 @@ let approvedText: string | null = null;
 /** Pasted text the user already reviewed in the card: not checked again when they send. */
 let reviewedPastes: string[] = [];
 
+/** Chat boxes rewrite whitespace (Gemini turns line breaks into paragraphs, adds &nbsp;), so compare without it. */
+const squash = (t: string) => t.replace(/[\s\u00a0\u200b-\u200d\ufeff]+/g, ' ').trim();
+
 function markReviewed(text: string) {
-  const t = text.trim();
+  const t = squash(text);
   if (t) reviewedPastes = [...reviewedPastes.slice(-9), t];
 }
 
 /** The composer text minus the pasted parts the user already reviewed. */
 function unreviewed(text: string): string {
-  let rest = text;
+  let rest = squash(text);
   for (const seg of reviewedPastes) {
     const i = rest.indexOf(seg);
     if (i >= 0) rest = `${rest.slice(0, i)} ${rest.slice(i + seg.length)}`;
@@ -83,10 +86,10 @@ function unreviewed(text: string): string {
   return rest.trim();
 }
 
-/** True when everything in the box was already reviewed, apart from a few typed words. */
 /** What still needs checking: the whole message, or only what was typed around a reviewed paste. */
 const checkKey = (text: string) => (reviewedPastes.length ? unreviewed(text) : text);
 
+/** True when everything in the box was already reviewed, apart from a few typed words. */
 const alreadyReviewed = (text: string) => reviewedPastes.length > 0 && unreviewed(text).length < policy.minPasteChars;
 let lastComposer: Editable | null = null;
 /** Editable boxes inside an AI reply (ChatGPT's "Writing" block): not a chat box, so no chip or send check. */
