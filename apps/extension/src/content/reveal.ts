@@ -83,23 +83,18 @@ function textRuns(root: Node, skip: (n: Text) => boolean): Text[][] {
   return [...groups.values()];
 }
 
-let paint: CanvasRenderingContext2D | null = null;
+const COVER = 'data-redline-cover';
+let coverStyle: HTMLStyleElement | null = null;
 
-/** The colour actually behind el: its own and its ancestors' backgrounds, blended like the page paints them. */
-function backgroundOf(el: Element): string {
-  paint ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
-  if (!paint) return getComputedStyle(document.body).backgroundColor || '#fff';
-  const layers: string[] = [];
-  for (let x: Element | null = el; x; x = x.parentElement) layers.push(getComputedStyle(x).backgroundColor);
-  paint.globalCompositeOperation = 'source-over';
-  paint.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#000' : '#fff';
-  paint.fillRect(0, 0, 1, 1);
-  for (const bg of layers.reverse()) {
-    paint.fillStyle = bg; // canvas understands every CSS colour syntax, transparent ones included
-    paint.fillRect(0, 0, 1, 1);
+/** Hides a reply block while its copy is shown. Only an attribute changes: the block's text never does. */
+function cover(el: Element, on: boolean) {
+  if (on && !coverStyle?.isConnected) {
+    coverStyle = document.createElement('style');
+    coverStyle.textContent = `[${COVER}] { visibility: hidden !important; }`;
+    (document.head ?? document.documentElement).append(coverStyle);
   }
-  const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
-  return `rgb(${r}, ${g}, ${b})`;
+  if (on) el.setAttribute(COVER, '');
+  else el.removeAttribute(COVER);
 }
 
 interface Mirror {
@@ -114,8 +109,8 @@ interface Mirror {
  * Nothing is sent anywhere; turning it off restores the exact placeholder text.
  *
  * Plain reply text is swapped in place. Replies inside an editable block (ChatGPT's "Writing"
- * block) are never changed, because the site could save or send what is typed there: a
- * read-only copy with the real names is drawn on top instead, and hidden while you edit.
+ * block) are never changed, because the site could save or send what is typed there: the block
+ * is hidden and a read-only copy with the real names takes its place until you turn this off.
  * The chat box itself is never touched.
  */
 export class Reveal {
@@ -217,9 +212,10 @@ export class Reveal {
       window.removeEventListener('scroll', this.onScroll, true);
       for (const [node, text] of this.originals) if (node.isConnected) node.nodeValue = text;
       this.originals.clear();
-      for (const m of this.mirrors.values()) {
+      for (const [el, m] of this.mirrors) {
         m.stop();
         m.node.remove();
+        cover(el, false);
       }
       this.mirrors.clear();
     }
@@ -295,6 +291,7 @@ export class Reveal {
       if (blocks.has(el)) continue;
       m.stop();
       m.node.remove();
+      cover(el, false);
       this.mirrors.delete(el);
     }
     for (const el of blocks) this.renderMirror(el, session);
@@ -308,7 +305,9 @@ export class Reveal {
       // and the copy scrolls and clips exactly like the block it covers.
       node.setAttribute('data-redline-mirror', '');
       node.setAttribute('aria-hidden', 'true');
-      Object.assign(node.style, { position: 'absolute', overflow: 'hidden', display: 'none', pointerEvents: 'none', zIndex: '1' });
+      // The copy takes the clicks while it is shown, so you can select and copy the real names.
+      // To edit the reply, turn "Show real names" off.
+      Object.assign(node.style, { position: 'absolute', overflow: 'hidden', display: 'none', zIndex: '1', userSelect: 'text', cursor: 'text' });
       el.after(node);
       const mirror: Mirror = { node, stop: () => {}, html: '', box: null };
       this.mirrors.set(el, mirror);
@@ -323,9 +322,10 @@ export class Reveal {
     m.html = html;
 
     const copy = el.cloneNode(true) as HTMLElement;
-    for (const x of [copy, ...copy.querySelectorAll('[contenteditable], [id]')]) {
+    for (const x of [copy, ...copy.querySelectorAll(`[contenteditable], [id], [${COVER}]`)]) {
       x.removeAttribute('contenteditable');
       x.removeAttribute('id');
+      x.removeAttribute(COVER);
     }
     for (const run of textRuns(copy, () => false)) rehydrateNodes(run, session, () => {});
     const cs = getComputedStyle(el);
@@ -343,6 +343,7 @@ export class Reveal {
     // While you edit the block you see what is really in it.
     if (!m.box || !el.isConnected || el.contains(document.activeElement)) {
       m.node.style.display = 'none';
+      cover(el, false);
       return;
     }
     if (m.node.previousElementSibling !== el) el.after(m.node); // the page re-ordered its children
@@ -353,8 +354,8 @@ export class Reveal {
       top: `${el.offsetTop}px`,
       width: `${el.offsetWidth}px`,
       height: `${el.offsetHeight}px`,
-      background: backgroundOf(el),
     });
+    cover(el, true);
     // Line the copy's text up with the block's (margins can collapse differently in the copy).
     const copy = m.node.firstElementChild as HTMLElement | null;
     const real = el.firstElementChild;
