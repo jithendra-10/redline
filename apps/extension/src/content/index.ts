@@ -84,6 +84,9 @@ function unreviewed(text: string): string {
 }
 
 /** True when everything in the box was already reviewed, apart from a few typed words. */
+/** What still needs checking: the whole message, or only what was typed around a reviewed paste. */
+const checkKey = (text: string) => (reviewedPastes.length ? unreviewed(text) : text);
+
 const alreadyReviewed = (text: string) => reviewedPastes.length > 0 && unreviewed(text).length < policy.minPasteChars;
 let lastComposer: Editable | null = null;
 /** Editable boxes inside an AI reply (ChatGPT's "Writing" block): not a chat box, so no chip or send check. */
@@ -374,8 +377,9 @@ let checked: { text: string; result: RedactionResult } | null = null;
 let checking: { text: string; stop: () => void } | null = null;
 let typingTimer = 0;
 
-function showIndicatorFor(text: string) {
+function showIndicatorFor(full: string) {
   if (!policy.checkOnSend || !siteAllowed()) return indicator.set({ kind: 'hidden' });
+  const text = checkKey(full);
   if (text.length < policy.minPasteChars) return indicator.set({ kind: 'idle' });
   if (checked?.text === text) {
     const r = checked.result;
@@ -387,9 +391,9 @@ function showIndicatorFor(text: string) {
 
 /** After the user pauses typing, check the message on-device so Enter can decide instantly. */
 function backgroundCheck(composer: Editable) {
-  const text = getText(composer).trim();
-  if (alreadyReviewed(text)) return indicator.set({ kind: 'idle' });
-  showIndicatorFor(text);
+  const full = getText(composer).trim();
+  showIndicatorFor(full);
+  const text = checkKey(full); // a reviewed paste is not checked twice
   if (text.length < policy.minPasteChars || checked?.text === text || checking?.text === text) return;
   checking?.stop();
   const stop = runWorker(text, {
@@ -447,10 +451,12 @@ function interceptSend(composer: Editable | null, e: Event): boolean {
     indicator.set({ kind: 'idle' });
     return false;
   }
-  const pre = checked?.text === text ? checked.result : undefined;
+  const key = checkKey(text);
+  const isClean = (r: RedactionResult) => policy.quietMode && !r.reducedProtection && !needsReview(r);
+  const pre = checked?.text === key ? checked.result : undefined;
   // Already checked while typing and nothing sensitive: send immediately, no interruption.
-  if (pre && policy.quietMode && !pre.reducedProtection && !needsReview(pre)) {
-    logClean(text, pre);
+  if (pre && isClean(pre)) {
+    logClean(key, pre);
     checked = null;
     indicator.set({ kind: 'idle' });
     return false;
@@ -459,7 +465,27 @@ function interceptSend(composer: Editable | null, e: Event): boolean {
   e.stopImmediatePropagation();
   checking?.stop();
   checking = null;
-  review(text, composer, 'send', pre);
+  if (key !== text && !pre && policy.quietMode) {
+    // Only the words typed around a reviewed paste are new: check just those, then send.
+    indicator.set({ kind: 'checking' });
+    const stop = runWorker(key, {
+      final: (result) => {
+        checking = null;
+        if (getText(composer).trim() !== text) return showIndicatorFor(getText(composer).trim()); // edited meanwhile
+        if (isClean(result)) {
+          logClean(key, result);
+          sendAfterInsert(composer, text);
+        } else review(text, composer, 'send');
+      },
+      error: () => {
+        checking = null;
+        review(text, composer, 'send');
+      },
+    });
+    checking = { text: key, stop };
+    return true;
+  }
+  review(text, composer, 'send', key === text ? pre : undefined);
   return true;
 }
 

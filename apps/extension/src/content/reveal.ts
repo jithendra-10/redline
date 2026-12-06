@@ -83,12 +83,23 @@ function textRuns(root: Node, skip: (n: Text) => boolean): Text[][] {
   return [...groups.values()];
 }
 
+let paint: CanvasRenderingContext2D | null = null;
+
+/** The colour actually behind el: its own and its ancestors' backgrounds, blended like the page paints them. */
 function backgroundOf(el: Element): string {
-  for (let x: Element | null = el; x; x = x.parentElement) {
-    const bg = getComputedStyle(x).backgroundColor;
-    if (bg && bg !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(bg)) return bg;
+  paint ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  if (!paint) return getComputedStyle(document.body).backgroundColor || '#fff';
+  const layers: string[] = [];
+  for (let x: Element | null = el; x; x = x.parentElement) layers.push(getComputedStyle(x).backgroundColor);
+  paint.globalCompositeOperation = 'source-over';
+  paint.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#000' : '#fff';
+  paint.fillRect(0, 0, 1, 1);
+  for (const bg of layers.reverse()) {
+    paint.fillStyle = bg; // canvas understands every CSS colour syntax, transparent ones included
+    paint.fillRect(0, 0, 1, 1);
   }
-  return '#fff';
+  const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 interface Mirror {
@@ -120,7 +131,6 @@ export class Reveal {
   private ready = false;
   private waiting = new MutationObserver(() => this.queueReadyCheck());
   private readyTimer = 0;
-  private layer: HTMLElement | null = null;
   private mirrors = new Map<HTMLElement, Mirror>();
   private onFocusChange = () => this.placeAllMirrors();
   private onScroll = () => {
@@ -212,8 +222,6 @@ export class Reveal {
         m.node.remove();
       }
       this.mirrors.clear();
-      this.layer?.remove();
-      this.layer = null;
     }
   }
 
@@ -227,7 +235,7 @@ export class Reveal {
   private skip(node: Node): boolean {
     const el = node.parentElement;
     if (!el) return true;
-    if (el.closest(SKIP)) return true;
+    if (el.closest(SKIP) || el.closest('[data-redline-mirror]')) return true;
     return this.exclude().some((x) => x.contains(el));
   }
 
@@ -293,17 +301,15 @@ export class Reveal {
   }
 
   private renderMirror(el: HTMLElement, session: Record<string, string>) {
-    if (!this.layer) {
-      this.layer = document.createElement('redline-mirrors');
-      this.layer.setAttribute('aria-hidden', 'true');
-      Object.assign(this.layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '1', display: 'block' });
-      document.documentElement.append(this.layer);
-    }
     let m = this.mirrors.get(el);
     if (!m) {
       const node = document.createElement('div');
-      Object.assign(node.style, { position: 'absolute', overflow: 'hidden', display: 'none' });
-      this.layer.append(node);
+      // Placed right after the block, so the page's own styles (paragraph spacing, fonts) still apply
+      // and the copy scrolls and clips exactly like the block it covers.
+      node.setAttribute('data-redline-mirror', '');
+      node.setAttribute('aria-hidden', 'true');
+      Object.assign(node.style, { position: 'absolute', overflow: 'hidden', display: 'none', pointerEvents: 'none', zIndex: '1' });
+      el.after(node);
       const mirror: Mirror = { node, stop: () => {}, html: '', box: null };
       this.mirrors.set(el, mirror);
       mirror.stop = follow(el, (box) => {
@@ -325,9 +331,8 @@ export class Reveal {
     const cs = getComputedStyle(el);
     for (const p of MIRROR_STYLES) copy.style.setProperty(p, cs.getPropertyValue(p));
     Object.assign(copy.style, { margin: '0', width: '100%', height: 'auto', minHeight: '0', maxHeight: 'none', overflow: 'visible', position: 'static', outline: 'none' });
-    m.node.style.background = backgroundOf(el);
     m.node.replaceChildren(copy);
-    m.node.scrollTop = el.scrollTop;
+    this.placeMirror(el, m);
   }
 
   private placeAllMirrors() {
@@ -335,43 +340,31 @@ export class Reveal {
   }
 
   private placeMirror(el: HTMLElement, m: Mirror) {
-    const b = m.box;
     // While you edit the block you see what is really in it.
-    if (!b || el.contains(document.activeElement)) {
+    if (!m.box || !el.isConnected || el.contains(document.activeElement)) {
       m.node.style.display = 'none';
       return;
     }
-    // Only the part of the block that is actually visible: inside its scroll areas, above the chat box.
-    let top = Math.max(b.top, 0);
-    let bottom = Math.min(b.bottom, b.vh);
-    let left = Math.max(b.left, 0);
-    let right = Math.min(b.right, b.vw);
-    for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
-      const o = getComputedStyle(a);
-      if (!/(auto|scroll|hidden|clip)/.test(o.overflowY + o.overflowX)) continue;
-      const r = a.getBoundingClientRect();
-      top = Math.max(top, r.top);
-      bottom = Math.min(bottom, r.bottom);
-      left = Math.max(left, r.left);
-      right = Math.min(right, r.right);
-    }
-    for (const c of document.querySelectorAll(EDITABLE + ', textarea')) {
-      if (c === el || !this.isComposer(c)) continue;
-      const r = (c.closest('form') ?? c).getBoundingClientRect();
-      if (r.width && r.right > left && r.left < right && r.top > top && r.top < bottom) bottom = r.top;
-    }
-    if (bottom - top < 4 || right - left < 4) {
-      m.node.style.display = 'none';
-      return;
-    }
+    if (m.node.previousElementSibling !== el) el.after(m.node); // the page re-ordered its children
+    // Same parent, so the same offset parent: copy the block's offsets.
     Object.assign(m.node.style, {
       display: 'block',
-      left: `${b.left}px`,
-      top: `${b.top}px`,
-      width: `${b.width}px`,
-      height: `${b.height}px`,
-      clipPath: `inset(${top - b.top}px ${b.right - right}px ${b.bottom - bottom}px ${left - b.left}px)`,
+      left: `${el.offsetLeft}px`,
+      top: `${el.offsetTop}px`,
+      width: `${el.offsetWidth}px`,
+      height: `${el.offsetHeight}px`,
+      background: backgroundOf(el),
     });
+    // Line the copy's text up with the block's (margins can collapse differently in the copy).
+    const copy = m.node.firstElementChild as HTMLElement | null;
+    const real = el.firstElementChild;
+    const first = copy?.firstElementChild;
+    if (copy && real && first) {
+      copy.style.marginTop = '0px';
+      const want = real.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const got = first.getBoundingClientRect().top - m.node.getBoundingClientRect().top;
+      if (Math.abs(want - got) > 0.5) copy.style.marginTop = `${want - got}px`;
+    }
     m.node.scrollTop = el.scrollTop;
   }
 }
