@@ -92,9 +92,21 @@ const checkKey = (text: string) => (reviewedPastes.length ? unreviewed(text) : t
 /** True when everything in the box was already reviewed, apart from a few typed words. */
 const alreadyReviewed = (text: string) => reviewedPastes.length > 0 && unreviewed(text).length < policy.minPasteChars;
 let lastComposer: Editable | null = null;
-/** Editable boxes inside an AI reply (ChatGPT's "Writing" block): not a chat box, so no chip or send check. */
-const REPLY = '[data-message-author-role="assistant"], [data-testid^="conversation-turn"], model-response';
-const inReply = (el: Element) => !!el.closest(REPLY);
+/**
+ * Editable boxes inside an AI reply (ChatGPT's "Writing" block): not a chat box, so no chip or send check.
+ * Never a box for editing one of your own earlier messages: those are still checked before they are sent.
+ */
+const REPLY = '[data-message-author-role="assistant"], model-response';
+const OWN_MESSAGE = '[data-message-author-role="user"], user-query';
+function inReply(el: Element): boolean {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return false;
+  if (el.closest(OWN_MESSAGE)) return false;
+  const turn = el.closest(REPLY) ?? el.closest('[data-testid^="conversation-turn"]');
+  if (!turn || turn.querySelector(OWN_MESSAGE)) return false;
+  // Editing a message shows its own Send button: then it is a chat box after all.
+  const sends = [...turn.querySelectorAll('button')].some((b) => isSendButton(b) || /^send$/i.test(b.textContent?.trim() ?? ''));
+  return !sends;
+}
 
 /** Chat boxes the user typed or pasted into: the reveal never covers or changes them. */
 const composers = new WeakSet<Element>();

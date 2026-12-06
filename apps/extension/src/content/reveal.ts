@@ -93,8 +93,20 @@ function cover(el: Element, on: boolean) {
     coverStyle.textContent = `[${COVER}] { visibility: hidden !important; }`;
     (document.head ?? document.documentElement).append(coverStyle);
   }
-  if (on) el.setAttribute(COVER, '');
-  else el.removeAttribute(COVER);
+  if (on) {
+    el.setAttribute(COVER, '');
+    // If the page's security policy blocked the style, hide it directly so the two never overlap.
+    if (getComputedStyle(el).visibility !== 'hidden' && el instanceof HTMLElement) {
+      el.style.setProperty('visibility', 'hidden', 'important');
+      el.setAttribute(`${COVER}-inline`, '');
+    }
+  } else if (el.hasAttribute(COVER)) {
+    el.removeAttribute(COVER);
+    if (el instanceof HTMLElement && el.hasAttribute(`${COVER}-inline`)) {
+      el.style.removeProperty('visibility');
+      el.removeAttribute(`${COVER}-inline`);
+    }
+  }
 }
 
 interface Mirror {
@@ -322,10 +334,14 @@ export class Reveal {
     m.html = html;
 
     const copy = el.cloneNode(true) as HTMLElement;
-    for (const x of [copy, ...copy.querySelectorAll(`[contenteditable], [id], [${COVER}]`)]) {
+    for (const x of [copy, ...copy.querySelectorAll(`[contenteditable], [id], [${COVER}], [${COVER}-inline]`)]) {
       x.removeAttribute('contenteditable');
       x.removeAttribute('id');
       x.removeAttribute(COVER);
+      if (x.hasAttribute(`${COVER}-inline`) && x instanceof HTMLElement) {
+        x.style.removeProperty('visibility');
+        x.removeAttribute(`${COVER}-inline`);
+      }
     }
     for (const run of textRuns(copy, () => false)) rehydrateNodes(run, session, () => {});
     const cs = getComputedStyle(el);
