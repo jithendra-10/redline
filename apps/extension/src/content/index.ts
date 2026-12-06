@@ -166,7 +166,7 @@ const BLOCKED_SEND =
 function showBlocked(target: Editable) {
   overlay = new Overlay(
     { onInsertRedacted: () => {}, onInsertOriginal: () => {}, onCancel: () => closeOverlay() },
-    { allowOverride: false, anchor: target.getBoundingClientRect(), mode: 'send', compact: false },
+    { allowOverride: false, anchor: target, mode: 'send', compact: false },
   );
   overlayEls = [...document.querySelectorAll('redline-overlay')];
   window.addEventListener('keydown', onOverlayKey, true);
@@ -279,7 +279,7 @@ function review(text: string, target: Editable, mode: Mode, precomputed?: Redact
     },
     {
       allowOverride: policy.allowOverride,
-      anchor: target.getBoundingClientRect(),
+      anchor: target,
       mode,
       compact: policy.quietMode,
     },

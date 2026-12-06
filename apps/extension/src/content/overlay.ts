@@ -1,5 +1,6 @@
 import type { RedactionResult, RiskReport } from '@redline/core/src/types';
 import { PLACEHOLDER_RE } from '@redline/core/src/placeholders';
+import { follow, type Box } from './follow';
 
 const CSS = `
 :host { all: initial; }
@@ -90,7 +91,7 @@ export class Overlay {
 
   constructor(
     private actions: OverlayActions,
-    opts: { allowOverride: boolean; anchor?: DOMRect; mode: 'paste' | 'send'; compact: boolean },
+    opts: { allowOverride: boolean; anchor?: Element; mode: 'paste' | 'send'; compact: boolean },
   ) {
     this.allowOverride = opts.allowOverride;
     this.mode = opts.mode;
@@ -104,18 +105,24 @@ export class Overlay {
     this.card.setAttribute('aria-label', 'Redline redaction');
     // Never steal focus from the chat input: keep the caret where the user pasted.
     this.card.addEventListener('mousedown', (e) => e.preventDefault());
-    // Sit just above the chat box that received the paste, right-aligned with it,
-    // so the composer stays visible. Fall back to the bottom-right corner.
-    if (anchor && anchor.top > 240) {
-      this.card.style.bottom = `${Math.max(12, window.innerHeight - anchor.top + 10)}px`;
-      this.card.style.right = `${Math.max(12, window.innerWidth - anchor.right)}px`;
-      // Never taller than the space above the chat box (it scrolls instead of being cut off).
-      this.card.style.maxHeight = `${Math.max(200, anchor.top - 22)}px`;
-      this.card.style.overflowY = 'auto';
-    }
     this.root.append(style, this.card);
     document.documentElement.append(this.host);
     this.render(null);
+    // Sit just above the chat box that received the paste, right-aligned with it, and
+    // keep following it while the site moves it (sidebar opens, zoom, window resize).
+    if (anchor) {
+      const stop = follow(anchor, (box) => {
+        this.box = box;
+        this.place(box);
+      });
+      // The card changes size (compact chip -> full card, risk result): re-align it too.
+      const ro = new ResizeObserver(() => this.place(this.box));
+      ro.observe(this.card);
+      this.stopFollow = () => {
+        stop();
+        ro.disconnect();
+      };
+    }
   }
 
   get isFinal() {
@@ -168,7 +175,32 @@ export class Overlay {
   }
 
   destroy() {
+    this.stopFollow?.();
     this.host.remove();
+  }
+
+  private stopFollow: (() => void) | null = null;
+  private box: Box | null = null;
+
+  /** Above the chat box when there is room, else the bottom-right corner. Always inside the viewport. */
+  private place(b: Box | null) {
+    const st = this.card.style;
+    if (!b || b.top < 240) {
+      st.top = st.left = '';
+      st.right = st.bottom = '20px';
+      st.maxHeight = st.overflowY = '';
+      return;
+    }
+    const margin = 12;
+    const w = this.card.offsetWidth || 460;
+    // Right-align with the chat box, but never past either edge of the window.
+    const left = Math.min(Math.max(margin, b.right - w), Math.max(margin, b.vw - w - margin));
+    st.right = st.top = '';
+    st.left = `${left}px`;
+    st.bottom = `${Math.max(margin, b.vh - b.top + 10)}px`;
+    // Never taller than the space above the chat box (it scrolls instead of being cut off).
+    st.maxHeight = `${Math.max(200, b.top - 22)}px`;
+    st.overflowY = 'auto';
   }
 
   private render(r: RedactionResult | null) {

@@ -1,3 +1,5 @@
+import { follow, type Box } from './follow';
+
 /**
  * A small status chip pinned to the chat box the user is typing in, so Redline is
  * visibly "on" before anything is sent: idle / checking / clean / N items found.
@@ -34,7 +36,8 @@ export class Indicator {
   private root = this.host.attachShadow({ mode: 'closed' });
   private chip = document.createElement('div');
   private target: HTMLElement | null = null;
-  private raf = 0;
+  private stopFollow: (() => void) | null = null;
+  private box: Box | null = null;
 
   constructor() {
     const style = document.createElement('style');
@@ -43,14 +46,18 @@ export class Indicator {
     this.chip.setAttribute('role', 'status');
     this.chip.setAttribute('aria-live', 'polite');
     this.root.append(style, this.chip);
-    window.addEventListener('scroll', () => this.place(), true);
-    window.addEventListener('resize', () => this.place());
   }
 
   attach(target: HTMLElement) {
-    this.target = target;
     if (!this.host.isConnected) document.documentElement.append(this.host);
-    this.place();
+    if (target === this.target) return;
+    this.stopFollow?.();
+    this.target = target;
+    // Follows the chat box as the site moves it (sidebars, zoom, layout changes).
+    this.stopFollow = follow(target, (box) => {
+      this.box = box;
+      this.place();
+    });
   }
 
   set(state: IndicatorState) {
@@ -69,14 +76,19 @@ export class Indicator {
     this.place();
   }
 
+  /** Top-right corner of the chat box, kept inside the viewport. Hidden while the box is gone. */
   private place() {
-    cancelAnimationFrame(this.raf);
-    this.raf = requestAnimationFrame(() => {
-      if (!this.target?.isConnected) return;
-      const r = this.target.getBoundingClientRect();
-      const w = this.chip.offsetWidth || 120;
-      this.chip.style.top = `${Math.max(4, r.top - 24)}px`;
-      this.chip.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
-    });
+    const b = this.box;
+    if (!b) {
+      this.chip.style.visibility = 'hidden';
+      return;
+    }
+    this.chip.style.visibility = '';
+    const w = this.chip.offsetWidth || 120;
+    const h = this.chip.offsetHeight || 20;
+    const above = b.top - h - 4;
+    // No room above (box at the very top): sit just inside the box instead.
+    this.chip.style.top = `${above >= 4 ? above : Math.max(4, b.top + 4)}px`;
+    this.chip.style.left = `${Math.max(4, Math.min(b.vw - w - 8, b.right - w))}px`;
   }
 }
