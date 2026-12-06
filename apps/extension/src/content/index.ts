@@ -86,6 +86,10 @@ function unreviewed(text: string): string {
 /** True when everything in the box was already reviewed, apart from a few typed words. */
 const alreadyReviewed = (text: string) => reviewedPastes.length > 0 && unreviewed(text).length < policy.minPasteChars;
 let lastComposer: Editable | null = null;
+/** Editable boxes inside an AI reply (ChatGPT's "Writing" block): not a chat box, so no chip or send check. */
+const REPLY = '[data-message-author-role="assistant"], [data-testid^="conversation-turn"], model-response';
+const inReply = (el: Element) => !!el.closest(REPLY);
+
 /** Chat boxes the user typed or pasted into: the reveal never covers or changes them. */
 const composers = new WeakSet<Element>();
 const isComposer = (el: Element) =>
@@ -406,7 +410,7 @@ function backgroundCheck(composer: Editable) {
 function onInput(e: Event) {
   if (!e.isTrusted || !policy.checkOnSend || !siteAllowed()) return;
   const ed = editableFrom(e.target);
-  if (!ed) return;
+  if (!ed || inReply(ed)) return;
   lastComposer = ed;
   composers.add(ed);
   indicator.attach(ed);
@@ -461,7 +465,9 @@ function interceptSend(composer: Editable | null, e: Event): boolean {
 
 function onKeydown(e: KeyboardEvent) {
   if (!e.isTrusted || e.key !== 'Enter' || e.shiftKey || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-  interceptSend(editableFrom(e.target), e);
+  const ed = editableFrom(e.target);
+  if (ed && inReply(ed)) return; // Enter in an AI reply box adds a line; it sends nothing
+  interceptSend(ed, e);
 }
 
 /** True if `btn` sits in the same chat-box container as `composer` (a few levels up). */
@@ -482,7 +488,7 @@ function onClick(e: MouseEvent) {
 
 window.addEventListener('focusin', (e) => {
   const ed = editableFrom(e.target);
-  if (!ed) return;
+  if (!ed || inReply(ed)) return;
   lastComposer = ed;
   if (policy.checkOnSend && siteAllowed()) {
     indicator.attach(ed);
