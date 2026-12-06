@@ -65,8 +65,32 @@ let overlay: Overlay | null = null;
 let overlayEls: Element[] = [];
 /** Text the user already approved (redacted or original) — never re-checked on send. */
 let approvedText: string | null = null;
+/** Pasted text the user already reviewed in the card: not checked again when they send. */
+let reviewedPastes: string[] = [];
+
+function markReviewed(text: string) {
+  const t = text.trim();
+  if (t) reviewedPastes = [...reviewedPastes.slice(-9), t];
+}
+
+/** The composer text minus the pasted parts the user already reviewed. */
+function unreviewed(text: string): string {
+  let rest = text;
+  for (const seg of reviewedPastes) {
+    const i = rest.indexOf(seg);
+    if (i >= 0) rest = `${rest.slice(0, i)} ${rest.slice(i + seg.length)}`;
+  }
+  return rest.trim();
+}
+
+/** True when everything in the box was already reviewed, apart from a few typed words. */
+const alreadyReviewed = (text: string) => reviewedPastes.length > 0 && unreviewed(text).length < policy.minPasteChars;
 let lastComposer: Editable | null = null;
-const reveal = new Reveal(() => session, () => overlayEls);
+/** Chat boxes the user typed or pasted into: the reveal never covers or changes them. */
+const composers = new WeakSet<Element>();
+const isComposer = (el: Element) =>
+  composers.has(el) || el.matches('#prompt-textarea, .ql-editor') || el.contains(document.activeElement);
+const reveal = new Reveal(() => session, () => overlayEls, isComposer);
 
 const host = location.hostname;
 
@@ -199,8 +223,10 @@ function review(text: string, target: Editable, mode: Mode, precomputed?: Redact
   const passThrough = () => {
     audit('clean');
     closeOverlay();
-    if (mode === 'paste') insertText(target, saved, text);
-    else sendAfterInsert(target, text);
+    if (mode === 'paste') {
+      insertText(target, saved, text);
+      markReviewed(text);
+    } else sendAfterInsert(target, text);
   };
 
   overlay = new Overlay(
@@ -213,6 +239,7 @@ function review(text: string, target: Editable, mode: Mode, precomputed?: Redact
         closeOverlay();
         if (mode === 'paste') {
           insertText(target, saved, merged.redacted);
+          markReviewed(merged.redacted);
           approvedText = null;
         } else {
           // Safety gate: submit only if the composer now holds exactly the redacted text.
@@ -229,8 +256,10 @@ function review(text: string, target: Editable, mode: Mode, precomputed?: Redact
       onInsertOriginal: () => {
         audit('original');
         closeOverlay();
-        if (mode === 'paste') insertText(target, saved, text);
-        else sendAfterInsert(target, text);
+        if (mode === 'paste') {
+          insertText(target, saved, text);
+          markReviewed(text);
+        } else sendAfterInsert(target, text);
       },
       onCancel: () => {
         audit('cancelled');
@@ -326,6 +355,7 @@ function onPaste(e: ClipboardEvent) {
   if (!e.isTrusted || overlay || !siteAllowed()) return;
   const target = editableFrom(e.target);
   if (!target) return;
+  composers.add(target);
   const text = e.clipboardData?.getData('text/plain') ?? '';
   if (text.trim().length < policy.minPasteChars) return;
   e.preventDefault();
@@ -354,6 +384,7 @@ function showIndicatorFor(text: string) {
 /** After the user pauses typing, check the message on-device so Enter can decide instantly. */
 function backgroundCheck(composer: Editable) {
   const text = getText(composer).trim();
+  if (alreadyReviewed(text)) return indicator.set({ kind: 'idle' });
   showIndicatorFor(text);
   if (text.length < policy.minPasteChars || checked?.text === text || checking?.text === text) return;
   checking?.stop();
@@ -377,7 +408,9 @@ function onInput(e: Event) {
   const ed = editableFrom(e.target);
   if (!ed) return;
   lastComposer = ed;
+  composers.add(ed);
   indicator.attach(ed);
+  if (!getText(ed).trim()) reviewedPastes = []; // box cleared (sent or deleted): start over
   showIndicatorFor(getText(ed).trim());
   clearTimeout(typingTimer);
   typingTimer = window.setTimeout(() => backgroundCheck(ed), 1000);
@@ -400,6 +433,14 @@ function interceptSend(composer: Editable | null, e: Event): boolean {
   if (text.length < policy.minPasteChars) return false;
   if (approvedText !== null && text === approvedText.trim()) {
     approvedText = null; // approved once; the next edit is checked again
+    return false;
+  }
+  // The pasted text was already reviewed in the card: don't check the same text twice.
+  if (alreadyReviewed(text)) {
+    checking?.stop();
+    checking = null;
+    checked = null;
+    indicator.set({ kind: 'idle' });
     return false;
   }
   const pre = checked?.text === text ? checked.result : undefined;
