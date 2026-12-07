@@ -100,3 +100,6 @@ Full setup (Firebase project, App Check, Remote Config keys, Chrome requirements
 ## License
 
 [Apache-2.0](LICENSE)
+ 
+## Documentation 
+Updated project documentation and contribution notes. 
