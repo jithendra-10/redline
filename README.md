@@ -97,6 +97,11 @@ npm run test:rules     # Firestore rules against the emulator
 
 Full setup (Firebase project, App Check, Remote Config keys, Chrome requirements): [docs/SETUP.md](docs/SETUP.md).
 
+## Team
+
+- **Gudidha Jithendra** ([@jithendra-10](https://github.com/jithendra-10)): extension, redaction pipeline, Gemini Nano + Firebase AI Logic, Chrome Web Store release
+- **Dundi Nagasree** ([@2400030015](https://github.com/2400030015)): core unit tests (placeholders, meaning hints, sensitivity checks), docs
+
 ## License
 
 [Apache-2.0](LICENSE)
